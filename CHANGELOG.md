@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-13
+
+### Changed
+
+- **Preview Keeps Its Scroll Position** — Refreshing the HTML preview no longer reloads the whole page (which jumped back to the top on every debounced edit). The styled document is loaded once; later refreshes replace only its body through `SWebBrowser::ExecuteJavascript`, keep the scroll position, and hold the page height until embedded images have loaded so the position is not clamped. A theme change still reloads the document. The script is built by `MarkdownPreviewUtils::BuildBodyUpdateScript`; nothing runs inside the page, so the preview's Content-Security-Policy is unchanged
+- **Blank Initial Preview Page** — The preview browser now starts at `about:blank` instead of `SWebBrowser`'s default initial URL (`https://www.google.com`), so opening the editor does not start loading an external site before the preview document arrives
+- **Typing Undo Steps** — Typing is now recorded as one undo step per burst instead of one step per keystroke: a one-second pause, or ten seconds of continuous typing, starts a new step. Toolbar formatting, **Replace** / **Replace All**, pasted images, and dropped asset links are steps of their own. The step's first edit records the editor transaction and later keystrokes join it, so Undo restores the text from before the whole step and Redo brings the whole step back (`FMarkdownTypingUndoGroup`)
+- **Automation Tests** — New `MarkdownAsset.Preview.EscapeJavaScriptString`, `MarkdownAsset.Preview.BodyUpdateScript`, `MarkdownAsset.Undo.TypingGroup`, and `MarkdownAsset.Undo.CursorAfterChange` tests
+- **UE 5.8+ API Updates** — Replaced the APIs that UE 5.8 deprecated and that the next engine release no longer compiles: `FCoreDelegates::OnPostEngineInit` → `GetOnPostEngineInit()` (Tools menu registration) and the `bIncludeNestedObjects` bool of `ForEachObjectWithPackage` → `EGetObjectsFlags` (asset link fallback lookup). UE 5.5–5.7 keep the old calls behind `UE_VERSION_OLDER_THAN(5, 8, 0)`; behavior is unchanged
+
+### Fixed
+
+- **Undo / Redo Updates the Editor** — Undo / Redo from the **Edit** menu, the **Undo History** panel, or another editor window restored the asset's text but left the text editor, outline, and preview showing the old text, and the next keystroke wrote that text back over the undo. The Markdown editor is now an editor undo client: after an Undo / Redo that touched its asset, it puts the restored text into the text editor (cursor at the change) and refreshes the outline and preview immediately. Ctrl+Z / Ctrl+Y while typing in the text editor still use the text box's own undo, and its result is recorded like typing
+- **Packaged Build FAQ** — README / README.ja said the runtime module works in any packaged build; the FAQ now states that it is limited to Win64 (`PlatformAllowList` in `MarkdownAsset.uplugin`) and that Markdown assets do not load in games packaged for other platforms
+
 ## [1.5.0] - 2026-11-03
 
 ### Added

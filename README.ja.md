@@ -4,7 +4,7 @@
 
 [![Available on Fab](https://img.shields.io/badge/Fab-Available-0096FF?style=flat&logo=epicgames&logoColor=white)](https://www.fab.com/listings/21ba464a-d8fa-48f5-833d-6894dbe9fe95)
 [![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.5%2B-black?style=flat&logo=unrealengine&logoColor=white)](https://www.unrealengine.com/)
-[![Version](https://img.shields.io/badge/Version-1.5.0-brightgreen?style=flat)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.6.0-brightgreen?style=flat)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Win64-blue?style=flat)](Plugins/MarkdownAsset/MarkdownAsset.uplugin)
 [![Sponsor](https://img.shields.io/badge/Sponsor-EmbarrassingMoment-ff69b4?style=flat&logo=github-sponsors&logoColor=white)](https://github.com/sponsors/EmbarrassingMoment)
@@ -16,7 +16,7 @@
 ## 機能
 
 - **カスタムMarkdownアセット** — `UMarkdownAsset`は生のMarkdownテキストをファーストクラスのUObjectとして保存します。
-- **ライブHTMLプレビュー** — 左側にテキストエディタ、右側にリアルタイムのHTMLプレビューを備えたデュアルペインエディタ（スムーズな編集のため、0.3秒のデバウンス処理により更新されます）。
+- **ライブHTMLプレビュー** — 左側にテキストエディタ、右側にリアルタイムのHTMLプレビューを備えたデュアルペインエディタ（スムーズな編集のため、0.3秒のデバウンス処理により更新されます）。更新時は表示内容だけを差し替えるため、入力中もプレビューのスクロール位置が保たれます。
 - **アウトラインパネル** — ドキュメント内のすべての見出し（H1〜H6）をインデント付きで一覧表示するドッキング可能なパネル。項目をクリックすると、テキストエディタとHTMLプレビューの両方が該当の見出しへジャンプします。
 - **画像プレビューとクリップボード貼り付け** — `![代替テキスト](/Game/Path/To/Texture)` でプロジェクト内のテクスチャを参照できます。プレビューは `UTexture2D` を読み込んで PNG の `data:` URI として埋め込むため、外部ネットワークアクセスは不要で CSP も維持されます。解決できないテクスチャパスは赤色のプレースホルダーで表示されます。ツールバーの **Paste Image** ボタン（Ctrl+Shift+V、Windows）はクリップボードの画像から `/Game/Markdown/Images/` 配下にテクスチャアセットを作成してリンクを挿入するため、スクリーンショット付きの仕様書がエディタ内で完結します。
 - **検索と置換** — Ctrl+F でエディタ上部に検索バーが開きます（Ctrl+H は置換行付きで開きます）。Enter / F3 と Shift+Enter / Shift+F3 で一致箇所を循環移動でき、「n / m」の件数表示、大文字小文字の区別トグル、**Replace** / **Replace All** ボタンを備えています。置換は Undo 可能です。
@@ -31,7 +31,7 @@
 - **アセット・クラスリンク** — 標準Markdown構文 `[ラベル](/Game/Path/To/Asset)` でContent Browserのアセット（Blueprintを含む）、`[ラベル](class://クラス名)` でC++またはBlueprintクラスへのリンクを記述できます。クリックすると対応するアセットエディタが開き、C++クラスの場合はIDEでソースファイルが開きます。解決できないリンクは赤色で表示されます。
 - **Blueprint サポート** — Blueprint から `RawMarkdownText` の読み書きと `GetParsedHTML()`、`GetRawMarkdownText()`、`GetPlainText()` の呼び出しが可能です。
 - **ツールバーとキーボードショートカット** — 一般的なMarkdown操作のためのキーボードショートカットを備えた組み込みのフォーマットツールバーを用意しています。
-- **元に戻す / やり直し** — Unreal Editorのトランザクションシステムと統合された完全なUndo/Redoサポート（Ctrl+Z / Ctrl+Y）
+- **元に戻す / やり直し** — Unreal Editorのトランザクションシステムと統合された完全なUndo/Redoサポート（Ctrl+Z / Ctrl+Y）。入力はひと区切りごと（1 秒止まると次の区切り）に記録され、**Edit** メニューや **Undo History** から元に戻した場合もテキストとプレビューに反映されます
 - **セキュリティ** — ユーザー提供のMarkdownレンダリング時のXSSを防止するため、生のHTMLブロックおよびインラインHTMLはデフォルトで無効化しています。また、プレビューブラウザのナビゲーションはホワイトリスト方式を採用しており、`data:`・`about:`・`mdasset://`・`ueasset://`・`class://`・`http(s)://` のみを許可し、`javascript:` や `file:` などの未知スキームをブロックすることで、信頼できないMarkdownによるスクリプト実行やローカルファイルアクセスを防いでいます。さらに、プレビューページには `Content-Security-Policy`（`default-src 'none'; style-src 'unsafe-inline'; img-src data:`）を注入し、外部ネットワークへのリクエスト（外部画像・fetch/XHR・フレーム等）をブロックすることで、IP追跡やローカルサービスへのSSRFを防止しています。外部 `http(s)://` リンクをクリックした際は必ず確認ダイアログで完全なURLを表示してからシステムブラウザで開くため、細工されたMarkdownアセットによるフィッシングを軽減します。
 - **ローカライズ** — エディタUIは英語と日本語に対応しています。
 - **マルチバイト文字対応** — 日本語などのマルチバイト文字を含むMarkdownテキストを正しく処理・表示できます。
@@ -220,7 +220,7 @@ Plugins/MarkdownAsset/
 ## FAQ
 
 **Q. このプラグインはパッケージ化されたゲームで動作しますか？**
-A. はい。Markdownエディタとライブプレビューはエディタ専用の機能ですが、`UMarkdownAsset` とそのBlueprintから呼び出し可能な関数（`GetParsedHTML` など）はランタイムモジュールの一部であり、パッケージ化されたビルドでも問題なく動作します。
+A. はい、Windows（Win64）向けであれば動作します。Markdownエディタとライブプレビューはエディタ専用の機能ですが、`UMarkdownAsset` とそのBlueprintから呼び出し可能な関数（`GetParsedHTML` など）はランタイムモジュールの一部であり、パッケージ化されたビルドでも動作します。ただし現在ランタイムモジュールは Win64 限定（`MarkdownAsset.uplugin` の `PlatformAllowList`）のため、それ以外のターゲットプラットフォーム（macOS、Linux、コンソール、モバイル）向けにはビルドされず、それらのプラットフォーム向けにパッケージ化したゲームでは Markdown アセットを読み込めません。
 
 **Q. Markdownの解析にインターネット接続は必要ですか？**
 A. いいえ。プラグインはモジュールに静的リンクされた軽量な md4c Cライブラリを使用しています。すべてのMarkdownからHTMLへの変換はローカルで即座に行われます。
@@ -238,7 +238,7 @@ A. はい。カスタムエディタでライブHTMLプレビューを描画す�
 
 ## テスト
 
-本プラグインには Automation テスト（エディタモジュール内、カテゴリ `MarkdownAsset.*`）が含まれており、Markdown→HTML 変換、Wikilink / アセットリンクの書き換え、アウトライン抽出、プレビューのセキュリティ許可リスト・Content-Security-Policy・テーマ、検索と置換のヘルパー、ドロップしたアセットのリンク構文、およびスタンドアロン HTML エクスポートを検証します。
+本プラグインには Automation テスト（エディタモジュール内、カテゴリ `MarkdownAsset.*`）が含まれており、Markdown→HTML 変換、Wikilink / アセットリンクの書き換え、アウトライン抽出、プレビューのセキュリティ許可リスト・Content-Security-Policy・テーマ、プレビュー本文を差し替えるスクリプト、検索と置換のヘルパー、入力を Undo の区切りにまとめる処理、ドロップしたアセットのリンク構文、およびスタンドアロン HTML エクスポートを検証します。
 
 - **機能ツアー**: [`docs/samples/MD_FeatureTour_1_5.md`](docs/samples/README.ja.md) をコンテンツブラウザにインポートし、本文の手順に沿ってエディタ設定、テーマ、検索と置換、ドラッグ＆ドロップ、HTML エクスポート、テクスチャキャッシュを手動で確認できます。
 - **エディタ内で実行**: **Tools > Session Frontend > Automation** を開き、`MarkdownAsset` でフィルタしてチェックしたテストを実行します。

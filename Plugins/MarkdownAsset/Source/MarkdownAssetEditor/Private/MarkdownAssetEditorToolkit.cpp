@@ -8,6 +8,7 @@
 #include "MarkdownOutline.h"
 #include "MarkdownPreviewUtils.h"
 #include "MarkdownTextSearch.h"
+#include "MarkdownTextUndo.h"
 #include "AssetRegistry/AssetData.h"
 #include "DragAndDrop/AssetDragDropOp.h"
 #include "Styling/AppStyle.h"
@@ -35,6 +36,9 @@
 #include "SWebBrowser.h"
 #include "Misc/Base64.h"
 #include "ScopedTransaction.h"
+#include "Editor/Transactor.h"
+#include "Misc/ITransaction.h"
+#include "Misc/TransactionObjectEvent.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Subsystems/AssetEditorSubsystem.h"
@@ -262,6 +266,27 @@ FLinearColor FMarkdownAssetEditorToolkit::GetWorldCentricTabColorScale() const
 
 // ---- Text Change & Preview ----
 
+/**
+ * Makes the edit done inside its scope (toolbar formatting, Replace, a pasted image,
+ * a dropped asset link) an undo step of its own, apart from the typing around it.
+ */
+struct FScopedSeparateUndoStep
+{
+	explicit FScopedSeparateUndoStep(FMarkdownTypingUndoGroup& InGroup)
+		: Group(InGroup)
+	{
+		Group.Break();
+	}
+
+	~FScopedSeparateUndoStep()
+	{
+		Group.Break();
+	}
+
+private:
+	FMarkdownTypingUndoGroup& Group;
+};
+
 void FMarkdownAssetEditorToolkit::OnTextChanged(const FText& NewText)
 {
 	ApplyTextToAsset(NewText.ToString());
@@ -274,20 +299,118 @@ void FMarkdownAssetEditorToolkit::ApplyTextToAsset(const FString& NewText)
 		return;
 	}
 
+	// SyncEditorFromAsset puts text the asset already holds into the editor.
+	if (bSyncingTextFromAsset)
+	{
+		return;
+	}
+
 	// Programmatic SetText calls (Replace All, line-prefix insertion) and the
-	// widget's own change notification can both land here; only record a
-	// transaction when the text actually differs.
+	// widget's own change notification can both land here; only record an
+	// edit when the text actually differs.
 	if (MarkdownAsset->RawMarkdownText != NewText)
 	{
+		const double Now = FPlatformTime::Seconds();
+		if (TypingUndoGroup.CanJoin(GetTopUndoTransactionId(), Now))
 		{
-			FScopedTransaction Transaction(LOCTEXT("EditMarkdownText", "Edit Markdown Text"));
-			MarkdownAsset->Modify();
+			// The step's transaction already holds the text from before the step, and
+			// Redo brings back whatever the asset holds when the step is undone.
 			MarkdownAsset->RawMarkdownText = NewText;
+			TypingUndoGroup.Join(Now);
+		}
+		else
+		{
+			const FGuid PreviousTopTransactionId = GetTopUndoTransactionId();
+			{
+				FScopedTransaction Transaction(LOCTEXT("EditMarkdownText", "Edit Markdown Text"));
+				MarkdownAsset->Modify();
+				MarkdownAsset->RawMarkdownText = NewText;
+			}
+
+			// When no transaction was recorded (the editor could not transact), the next
+			// edit tries again instead of joining a transaction that is not ours.
+			const FGuid RecordedTransactionId = GetTopUndoTransactionId();
+			if (RecordedTransactionId.IsValid() && RecordedTransactionId != PreviousTopTransactionId)
+			{
+				TypingUndoGroup.Start(RecordedTransactionId, Now);
+			}
+			else
+			{
+				TypingUndoGroup.Break();
+			}
 		}
 		MarkdownAsset->MarkPackageDirty();
 	}
 
 	SchedulePreviewUpdate();
+}
+
+FGuid FMarkdownAssetEditorToolkit::GetTopUndoTransactionId()
+{
+	return (GEditor && GEditor->Trans) ? GEditor->Trans->GetUndoContext(false).TransactionId : FGuid();
+}
+
+bool FMarkdownAssetEditorToolkit::MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const
+{
+	for (const TPair<UObject*, FTransactionObjectEvent>& ObjectContext : TransactionObjectContexts)
+	{
+		if (ObjectContext.Key == MarkdownAsset.Get())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void FMarkdownAssetEditorToolkit::PostUndo(bool bSuccess)
+{
+	SyncEditorFromAsset();
+}
+
+void FMarkdownAssetEditorToolkit::PostRedo(bool bSuccess)
+{
+	SyncEditorFromAsset();
+}
+
+void FMarkdownAssetEditorToolkit::SyncEditorFromAsset()
+{
+	// Typing after an Undo / Redo always starts a new step.
+	TypingUndoGroup.Break();
+
+	if (!MarkdownAsset || !EditableTextBox.IsValid())
+	{
+		return;
+	}
+
+	// The text box returns its lines joined with "\r\n" while the asset may hold "\n"
+	// (imported files), so compare and locate the change with line endings unified.
+	const FString& AssetText = MarkdownAsset->RawMarkdownText;
+	const FString EditorText = GetEditorText();
+	const FString AssetTextLF = AssetText.Replace(TEXT("\r\n"), TEXT("\n"));
+	const FString EditorTextLF = EditorText.Replace(TEXT("\r\n"), TEXT("\n"));
+
+	if (!EditorTextLF.Equals(AssetTextLF, ESearchCase::CaseSensitive))
+	{
+		const int32 CursorOffset = MarkdownTextUndo::FindCursorOffsetAfterChange(EditorTextLF, AssetTextLF);
+		const FTextLocation CursorLocation = MarkdownTextSearch::OffsetToTextLocation(AssetTextLF, CursorOffset);
+
+		TGuardValue<bool> SyncGuard(bSyncingTextFromAsset, true);
+		EditableTextBox->SetText(FText::FromString(AssetText));
+		EditableTextBox->GoTo(CursorLocation);
+		EditableTextBox->ScrollTo(CursorLocation);
+	}
+
+	// Undo / Redo is a single step, so refresh the outline and preview right away.
+	if (GEditor)
+	{
+		GEditor->GetTimerManager()->ClearTimer(PreviewUpdateTimerHandle);
+	}
+	UpdatePreview();
+
+	if (bSearchBarVisible)
+	{
+		RefreshSearchMatches(false);
+	}
 }
 
 void FMarkdownAssetEditorToolkit::SchedulePreviewUpdate()
@@ -322,7 +445,7 @@ void FMarkdownAssetEditorToolkit::HandleSettingsChanged()
 		EditableTextBox->SetFont(GetEditorFont());
 	}
 
-	// Theme changes need a full preview rebuild.
+	// UpdatePreview reloads the whole document when the theme changed.
 	UpdatePreview();
 }
 
@@ -337,27 +460,96 @@ void FMarkdownAssetEditorToolkit::UpdatePreview()
 {
 	RebuildOutline();
 
-	if (MarkdownAsset && WebBrowserWidget.IsValid())
+	if (!MarkdownAsset || !WebBrowserWidget.IsValid())
 	{
-		FString ParsedHtml = MarkdownAsset->GetParsedHTML();
-		ParsedHtml = MarkdownLinkUtils::MarkBrokenLinks(ParsedHtml);
-		ParsedHtml = MarkdownOutline::InjectHeadingAnchors(ParsedHtml);
-		ParsedHtml = MarkdownImageUtils::EmbedTextureImages(ParsedHtml);
-
-		MarkdownPreviewUtils::FStyledHtmlOptions Options;
-		if (const UMarkdownEditorSettings* Settings = GetDefault<UMarkdownEditorSettings>())
-		{
-			Options.Theme = Settings->PreviewTheme;
-		}
-		FString StyledHtml = MarkdownPreviewUtils::GenerateStyledHtml(ParsedHtml, Options);
-
-		// Explicitly convert FString (UTF-16) to UTF-8 bytes before Base64 encoding
-		FTCHARToUTF8 Utf8Html(*StyledHtml);
-		FString Base64Html = FBase64::Encode((uint8*)Utf8Html.Get(), Utf8Html.Length());
-		FString DataUrl = FString::Printf(TEXT("data:text/html;base64,%s"), *Base64Html);
-
-		WebBrowserWidget->LoadURL(DataUrl);
+		return;
 	}
+
+	LatestPreviewBody = BuildPreviewBodyHtml();
+
+	const UMarkdownEditorSettings* Settings = GetDefault<UMarkdownEditorSettings>();
+	const EMarkdownPreviewTheme Theme = Settings ? Settings->PreviewTheme : EMarkdownPreviewTheme::Dark;
+
+	// The theme lives in the document's <style>, so the first refresh and a theme
+	// change load a whole new document (which starts at the top).
+	if (!PreviewDocumentTheme.IsSet() || PreviewDocumentTheme.GetValue() != Theme)
+	{
+		LoadPreviewDocument(Theme);
+		return;
+	}
+
+	// Otherwise swap only the body so the reader keeps their place. A body that arrives
+	// while the document is still loading is applied in HandlePreviewLoadCompleted.
+	bPreviewBodyNewerThanDocument = true;
+	if (bPreviewDocumentLoaded)
+	{
+		WebBrowserWidget->ExecuteJavascript(MarkdownPreviewUtils::BuildBodyUpdateScript(LatestPreviewBody));
+	}
+}
+
+FString FMarkdownAssetEditorToolkit::BuildPreviewBodyHtml() const
+{
+	if (!MarkdownAsset)
+	{
+		return FString();
+	}
+
+	FString ParsedHtml = MarkdownAsset->GetParsedHTML();
+	ParsedHtml = MarkdownLinkUtils::MarkBrokenLinks(ParsedHtml);
+	ParsedHtml = MarkdownOutline::InjectHeadingAnchors(ParsedHtml);
+	ParsedHtml = MarkdownImageUtils::EmbedTextureImages(ParsedHtml);
+	return ParsedHtml;
+}
+
+void FMarkdownAssetEditorToolkit::LoadPreviewDocument(EMarkdownPreviewTheme Theme)
+{
+	if (!WebBrowserWidget.IsValid())
+	{
+		return;
+	}
+
+	MarkdownPreviewUtils::FStyledHtmlOptions Options;
+	Options.Theme = Theme;
+	const FString StyledHtml = MarkdownPreviewUtils::GenerateStyledHtml(LatestPreviewBody, Options);
+
+	// Explicitly convert FString (UTF-16) to UTF-8 bytes before Base64 encoding
+	FTCHARToUTF8 Utf8Html(*StyledHtml);
+	const FString Base64Html = FBase64::Encode((uint8*)Utf8Html.Get(), Utf8Html.Length());
+	const FString DataUrl = FString::Printf(TEXT("data:text/html;base64,%s"), *Base64Html);
+
+	PreviewDocumentTheme = Theme;
+	bPreviewDocumentLoaded = false;
+	bPreviewBodyNewerThanDocument = false;
+
+	WebBrowserWidget->LoadURL(DataUrl);
+}
+
+void FMarkdownAssetEditorToolkit::HandlePreviewLoadCompleted()
+{
+	// Ignore the initial about:blank page and anything else that is not our document.
+	if (!WebBrowserWidget.IsValid() || !PreviewDocumentTheme.IsSet()
+		|| !WebBrowserWidget->GetUrl().StartsWith(TEXT("data:")))
+	{
+		return;
+	}
+
+	bPreviewDocumentLoaded = true;
+
+	// Apply edits made while the document was loading. This also restores the latest
+	// body if the browser ever reloads the document, which would bring back the body
+	// it was originally loaded with.
+	if (bPreviewBodyNewerThanDocument)
+	{
+		WebBrowserWidget->ExecuteJavascript(MarkdownPreviewUtils::BuildBodyUpdateScript(LatestPreviewBody));
+	}
+}
+
+void FMarkdownAssetEditorToolkit::HandlePreviewLoadError()
+{
+	UE_LOG(LogMarkdownAssetEditor, Warning, TEXT("The Markdown preview document failed to load; it is reloaded on the next refresh."));
+
+	PreviewDocumentTheme.Reset();
+	bPreviewDocumentLoaded = false;
 }
 
 // ---- Toolbar ----
@@ -485,6 +677,7 @@ void FMarkdownAssetEditorToolkit::WrapSelectionWith(const FString& Prefix, const
 		return;
 	}
 
+	FScopedSeparateUndoStep SeparateUndoStep(TypingUndoGroup);
 	FString SelectedText = EditableTextBox->GetSelectedText().ToString();
 
 	if (SelectedText.IsEmpty())
@@ -544,6 +737,7 @@ void FMarkdownAssetEditorToolkit::InsertAtLineStart(const FString& Prefix)
 	// Insert prefix at the logical line start
 	TextStr.InsertAt(LogicalLineStart, Prefix);
 
+	FScopedSeparateUndoStep SeparateUndoStep(TypingUndoGroup);
 	EditableTextBox->SetText(FText::FromString(TextStr));
 	EditableTextBox->GoTo(FTextLocation(LineIndex, Offset + Prefix.Len()));
 	ApplyTextToAsset(TextStr);
@@ -556,6 +750,7 @@ void FMarkdownAssetEditorToolkit::InsertTextAtCursor(const FString& Text)
 		return;
 	}
 
+	FScopedSeparateUndoStep SeparateUndoStep(TypingUndoGroup);
 	EditableTextBox->InsertTextAtCursor(Text);
 }
 
@@ -1023,6 +1218,7 @@ void FMarkdownAssetEditorToolkit::ReplaceCurrentMatch()
 	{
 		// InsertTextAtCursor replaces the selection and fires OnTextChanged,
 		// which syncs the asset and schedules the preview refresh.
+		FScopedSeparateUndoStep SeparateUndoStep(TypingUndoGroup);
 		EditableTextBox->InsertTextAtCursor(Replacement);
 	}
 
@@ -1051,8 +1247,11 @@ void FMarkdownAssetEditorToolkit::ReplaceAllMatches()
 		return;
 	}
 
-	EditableTextBox->SetText(FText::FromString(NewText));
-	ApplyTextToAsset(NewText);
+	{
+		FScopedSeparateUndoStep SeparateUndoStep(TypingUndoGroup);
+		EditableTextBox->SetText(FText::FromString(NewText));
+		ApplyTextToAsset(NewText);
+	}
 	RefreshSearchMatches(false);
 
 	FNotificationInfo Info(FText::Format(LOCTEXT("ReplaceAllDone", "Replaced {0} occurrence(s)."), ReplacedCount));
@@ -1125,11 +1324,21 @@ TSharedRef<SDockTab> FMarkdownAssetEditorToolkit::SpawnTab_Main(const FSpawnTabA
 			.Value(0.5f)
 			[
 				SAssignNew(WebBrowserWidget, SWebBrowser)
+				// SWebBrowser defaults to https://www.google.com; start blank so opening
+				// the editor never makes a network request before the preview loads.
+				.InitialURL(TEXT("about:blank"))
 				.ShowControls(false)
 				.ShowAddressBar(false)
 				.OnBeforeNavigation(this, &FMarkdownAssetEditorToolkit::HandleBeforeNavigation)
+				.OnLoadCompleted(this, &FMarkdownAssetEditorToolkit::HandlePreviewLoadCompleted)
+				.OnLoadError(this, &FMarkdownAssetEditorToolkit::HandlePreviewLoadError)
 			]
 		];
+
+	// A respawned tab has a fresh browser: the first refresh must load the whole document.
+	PreviewDocumentTheme.Reset();
+	bPreviewDocumentLoaded = false;
+	bPreviewBodyNewerThanDocument = false;
 
 	// Force initial update to populate the browser
 	if (WebBrowserWidget.IsValid() && MarkdownAsset)
@@ -1384,6 +1593,13 @@ void FMarkdownAssetEditorToolkit::OpenLinkedUnrealAsset(const FString& ObjectPat
 	{
 		if (UPackage* LoadedPackage = LoadPackage(nullptr, *PackagePath, LOAD_None))
 		{
+			// Top-level objects only. UE 5.8 replaced the bIncludeNestedObjects bool with
+			// EGetObjectsFlags and deprecated the bool overload.
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+			const bool TopLevelObjectsOnly = false;
+#else
+			const EGetObjectsFlags TopLevelObjectsOnly = EGetObjectsFlags::None;
+#endif
 			ForEachObjectWithPackage(LoadedPackage, [&LoadedAsset](UObject* Obj)
 			{
 				if (Obj && Obj->IsAsset()
@@ -1396,7 +1612,7 @@ void FMarkdownAssetEditorToolkit::OpenLinkedUnrealAsset(const FString& ObjectPat
 					return false;
 				}
 				return true;
-			}, false);
+			}, TopLevelObjectsOnly);
 		}
 	}
 
