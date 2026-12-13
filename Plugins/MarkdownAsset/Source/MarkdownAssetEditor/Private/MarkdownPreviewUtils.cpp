@@ -208,3 +208,67 @@ FString MarkdownPreviewUtils::GenerateStyledHtml(const FString& ParsedHtml, cons
 		"</style></head><body>\n%s\n</body></html>"
 	), *Head, *Css, *ParsedHtml);
 }
+
+FString MarkdownPreviewUtils::EscapeJavaScriptString(const FString& Input)
+{
+	FString Output;
+	Output.Reserve(Input.Len() + Input.Len() / 8 + 16);
+
+	for (const TCHAR Char : Input)
+	{
+		switch (Char)
+		{
+		case TEXT('\\'): Output += TEXT("\\\\"); break;
+		case TEXT('"'):  Output += TEXT("\\\""); break;
+		case TEXT('\n'): Output += TEXT("\\n"); break;
+		case TEXT('\r'): Output += TEXT("\\r"); break;
+		case TEXT('\t'): Output += TEXT("\\t"); break;
+		default:
+			// Other control characters, and U+2028 / U+2029, which end a line inside a
+			// JavaScript string literal on older engines.
+			if (Char < 0x20 || Char == 0x2028 || Char == 0x2029)
+			{
+				Output += FString::Printf(TEXT("\\u%04x"), static_cast<uint32>(Char));
+			}
+			else
+			{
+				Output.AppendChar(Char);
+			}
+			break;
+		}
+	}
+
+	return Output;
+}
+
+FString MarkdownPreviewUtils::BuildBodyUpdateScript(const FString& BodyHtml)
+{
+	// The generation counter makes a newer update win: an older update whose images
+	// finish loading later must not release the height the newer one is holding.
+	static const TCHAR* ScriptPrefix = TEXT(
+		"(function(h){"
+		"var d=document,b=d.body,r=d.documentElement;"
+		"if(!b||!r){return;}"
+		"var s=d.scrollingElement||r,x=s.scrollLeft,y=s.scrollTop;"
+		"var g=window.__mdPreviewGeneration=(window.__mdPreviewGeneration||0)+1;"
+		"r.style.minHeight=s.scrollHeight+'px';"
+		"b.innerHTML=h;"
+		"s.scrollLeft=x;s.scrollTop=y;"
+		"var release=function(){if(window.__mdPreviewGeneration===g){r.style.minHeight='';}};"
+		"var imgs=b.getElementsByTagName('img'),left=imgs.length;"
+		"if(!left){release();return;}"
+		"var done=function(){if(--left===0){release();}};"
+		"for(var i=0;i<imgs.length;i++){var im=imgs[i];"
+		"if(im.complete){done();}else{im.addEventListener('load',done);im.addEventListener('error',done);}}"
+		"})(\"");
+	static const TCHAR* ScriptSuffix = TEXT("\");");
+
+	const FString EscapedBody = EscapeJavaScriptString(BodyHtml);
+
+	FString Script;
+	Script.Reserve(FCString::Strlen(ScriptPrefix) + EscapedBody.Len() + FCString::Strlen(ScriptSuffix));
+	Script += ScriptPrefix;
+	Script += EscapedBody;
+	Script += ScriptSuffix;
+	return Script;
+}

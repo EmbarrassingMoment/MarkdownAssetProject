@@ -67,4 +67,19 @@ namespace MarkdownPreviewUtils
 
 	/** Wraps the parsed HTML content in a full HTML document using the given options. */
 	FString GenerateStyledHtml(const FString& ParsedHtml, const FStyledHtmlOptions& Options);
+
+	/**
+	 * Escapes text for use inside a double-quoted JavaScript string literal: backslash,
+	 * double quote, control characters, and the U+2028 / U+2029 line terminators.
+	 */
+	FString EscapeJavaScriptString(const FString& Input);
+
+	/**
+	 * Builds the script that replaces the <body> of an already loaded preview document
+	 * (from GenerateStyledHtml) with BodyHtml, keeping the scroll position. The page
+	 * height is held until the new images have loaded so the position is not clamped
+	 * while they are still zero-sized. Meant for SWebBrowser::ExecuteJavascript: the
+	 * preview CSP forbids scripts inside the page, so nothing here relies on in-page code.
+	 */
+	FString BuildBodyUpdateScript(const FString& BodyHtml);
 }

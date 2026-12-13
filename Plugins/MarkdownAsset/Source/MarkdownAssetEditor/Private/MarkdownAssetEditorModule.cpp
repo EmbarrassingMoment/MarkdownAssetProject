@@ -9,12 +9,23 @@
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/EngineVersionComparison.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
 #include "ToolMenus.h"
 
 #define LOCTEXT_NAMESPACE "FMarkdownAssetEditorModule"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMarkdownAssetMenu, Log, All);
+
+/** Returns the engine's post-init delegate; UE 5.8 replaced the static member with an accessor and deprecated the member. */
+static FSimpleMulticastDelegate& GetPostEngineInitDelegate()
+{
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+	return FCoreDelegates::OnPostEngineInit;
+#else
+	return FCoreDelegates::GetOnPostEngineInit();
+#endif
+}
 
 /** Registers the Markdown asset category, type actions, and thumbnail renderer. */
 void FMarkdownAssetEditorModule::StartupModule()
@@ -39,7 +50,7 @@ void FMarkdownAssetEditorModule::StartupModule()
 	}
 	else
 	{
-		FCoreDelegates::OnPostEngineInit.AddRaw(this, &FMarkdownAssetEditorModule::RegisterMenus);
+		GetPostEngineInitDelegate().AddRaw(this, &FMarkdownAssetEditorModule::RegisterMenus);
 	}
 }
 
@@ -80,7 +91,7 @@ void FMarkdownAssetEditorModule::RegisterMenus()
 /** Unregisters asset type actions when the module is unloaded. */
 void FMarkdownAssetEditorModule::ShutdownModule()
 {
-	FCoreDelegates::OnPostEngineInit.RemoveAll(this);
+	GetPostEngineInitDelegate().RemoveAll(this);
 	UToolMenus::UnregisterOwner(this);
 
 	if (FModuleManager::Get().IsModuleLoaded("AssetTools"))

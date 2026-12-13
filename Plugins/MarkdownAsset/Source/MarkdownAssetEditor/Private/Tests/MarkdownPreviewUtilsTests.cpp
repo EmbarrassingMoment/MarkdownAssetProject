@@ -170,4 +170,60 @@ bool FMarkdownPreviewStyledHtmlOptionsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMarkdownPreviewJavaScriptEscapeTest,
+	"MarkdownAsset.Preview.EscapeJavaScriptString",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FMarkdownPreviewJavaScriptEscapeTest::RunTest(const FString& Parameters)
+{
+	using MarkdownPreviewUtils::EscapeJavaScriptString;
+
+	TestEqual(TEXT("Plain text passes through"),
+		EscapeJavaScriptString(TEXT("plain <p>text</p> 'single'")), FString(TEXT("plain <p>text</p> 'single'")));
+	TestEqual(TEXT("Multibyte text passes through"),
+		EscapeJavaScriptString(TEXT("ノート")), FString(TEXT("ノート")));
+
+	TestEqual(TEXT("Backslash is escaped"),
+		EscapeJavaScriptString(TEXT("a\\b")), FString(TEXT("a\\\\b")));
+	TestEqual(TEXT("Double quotes are escaped"),
+		EscapeJavaScriptString(TEXT("say \"hi\"")), FString(TEXT("say \\\"hi\\\"")));
+	TestEqual(TEXT("Line breaks and tabs are escaped"),
+		EscapeJavaScriptString(TEXT("l1\nl2\r\n\tx")), FString(TEXT("l1\\nl2\\r\\n\\tx")));
+
+	TestEqual(TEXT("U+2028 / U+2029 are escaped"),
+		EscapeJavaScriptString(FString(TEXT("a")) + FString::Chr(TCHAR(0x2028)) + TEXT("b") + FString::Chr(TCHAR(0x2029))),
+		FString(TEXT("a\\u2028b\\u2029")));
+	TestEqual(TEXT("Other control characters are escaped"),
+		EscapeJavaScriptString(FString::Chr(TCHAR(0x01)) + FString::Chr(TCHAR(0x1f))),
+		FString(TEXT("\\u0001\\u001f")));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMarkdownPreviewBodyUpdateScriptTest,
+	"MarkdownAsset.Preview.BodyUpdateScript",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FMarkdownPreviewBodyUpdateScriptTest::RunTest(const FString& Parameters)
+{
+	const FString Body = FString(TEXT("<h1 id=\"md-h-0\">T</h1>\n<p>a\\b \"q\"</p>\r\n")) + FString::Chr(TCHAR(0x2028));
+	const FString Script = MarkdownPreviewUtils::BuildBodyUpdateScript(Body);
+
+	TestTrue(TEXT("Script is a self-invoking function"), Script.StartsWith(TEXT("(function(h){")));
+	TestTrue(TEXT("The escaped body is the only argument"),
+		Script.EndsWith(FString(TEXT("})(\"")) + MarkdownPreviewUtils::EscapeJavaScriptString(Body) + TEXT("\");")));
+
+	// A raw line terminator would end the string literal and break the whole script.
+	TestFalse(TEXT("No raw LF"), Script.Contains(TEXT("\n")));
+	TestFalse(TEXT("No raw CR"), Script.Contains(TEXT("\r")));
+	TestFalse(TEXT("No raw U+2028"), Script.Contains(FString::Chr(TCHAR(0x2028))));
+
+	TestTrue(TEXT("Replaces the body in place"), Script.Contains(TEXT("b.innerHTML=h")));
+	TestTrue(TEXT("Restores the scroll position"), Script.Contains(TEXT("s.scrollTop=y")));
+	TestTrue(TEXT("Holds the page height while images load"), Script.Contains(TEXT("r.style.minHeight=s.scrollHeight+'px'")));
+
+	TestEqual(TEXT("An empty body still yields a valid call"),
+		MarkdownPreviewUtils::BuildBodyUpdateScript(FString()).Right(5), FString(TEXT("(\"\");")));
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

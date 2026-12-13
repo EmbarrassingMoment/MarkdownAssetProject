@@ -6,11 +6,14 @@
 #include "Toolkits/AssetEditorToolkit.h"
 #include "TimerManager.h"
 #include "Editor.h"
+#include "EditorUndoClient.h"
 #include "Framework/Commands/Commands.h"
 #include "Framework/Commands/UICommandList.h"
 #include "Widgets/Views/SListView.h"
+#include "MarkdownEditorSettings.h"
 #include "MarkdownOutline.h"
 #include "MarkdownTextSearch.h"
+#include "MarkdownTextUndo.h"
 
 class UMarkdownAsset;
 class SMarkdownEditableTextBox;
@@ -74,8 +77,9 @@ public:
  * Custom asset editor toolkit for Markdown assets.
  * Provides a split-pane editor with a raw Markdown text editor on the left
  * and a live HTML preview on the right, along with a formatting toolbar.
+ * As an undo client it puts the asset's text back into the editor after Undo / Redo.
  */
-class FMarkdownAssetEditorToolkit : public FAssetEditorToolkit
+class FMarkdownAssetEditorToolkit : public FAssetEditorToolkit, public FSelfRegisteringEditorUndoClient
 {
 public:
 	/** Destructor. Unregisters commands and clears the preview update timer. */
@@ -102,12 +106,31 @@ public:
 	/** Returns the tab color scale used in world-centric editing mode. */
 	virtual FLinearColor GetWorldCentricTabColorScale() const override;
 
+	/** Handles only the undo / redo of transactions that changed this editor's asset. */
+	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
+
+	/** Puts the restored text into the editor and refreshes the preview. */
+	virtual void PostUndo(bool bSuccess) override;
+
+	/** Puts the restored text into the editor and refreshes the preview. */
+	virtual void PostRedo(bool bSuccess) override;
+
 private:
 	/** Called when the user modifies text in the editor; updates the asset and schedules a preview refresh. */
 	void OnTextChanged(const FText& NewText);
 
-	/** Writes the given text into the asset (inside a transaction) when it differs, then schedules a preview refresh. */
+	/**
+	 * Writes the given text into the asset when it differs, then schedules a preview refresh.
+	 * The first edit of an undo step records a transaction; quick follow-up typing joins it
+	 * (see FMarkdownTypingUndoGroup).
+	 */
 	void ApplyTextToAsset(const FString& NewText);
+
+	/** After Undo / Redo: copies the asset's text into the text editor (cursor at the change) and refreshes the preview. */
+	void SyncEditorFromAsset();
+
+	/** The transaction Undo would revert next, or an invalid id when there is none. */
+	static FGuid GetTopUndoTransactionId();
 
 	/** Schedules a debounced preview / outline refresh using the delay from the editor settings. */
 	void SchedulePreviewUpdate();
@@ -118,8 +141,24 @@ private:
 	/** Returns the monospace editor font at the size configured in the editor settings. */
 	static FSlateFontInfo GetEditorFont();
 
-	/** Refreshes the HTML preview by parsing the current Markdown and loading it into the web browser widget. */
+	/**
+	 * Refreshes the outline and the HTML preview. The first refresh (and a theme change)
+	 * loads a full styled document; later refreshes only replace its body via JavaScript
+	 * so the preview keeps its scroll position.
+	 */
 	void UpdatePreview();
+
+	/** Converts the current Markdown into the preview body HTML (links checked, heading anchors, embedded textures). */
+	FString BuildPreviewBodyHtml() const;
+
+	/** Loads a full styled preview document with LatestPreviewBody in the given theme. */
+	void LoadPreviewDocument(EMarkdownPreviewTheme Theme);
+
+	/** Called when the preview browser finishes loading a page; applies a body that arrived during the load. */
+	void HandlePreviewLoadCompleted();
+
+	/** Called when the preview page fails to load; the next refresh loads the full document again. */
+	void HandlePreviewLoadError();
 
 	/** Spawns the main editor tab containing the text editor and HTML preview. */
 	TSharedRef<SDockTab> SpawnTab_Main(const FSpawnTabArgs& Args);
@@ -256,6 +295,20 @@ private:
 	TSharedPtr<SMarkdownEditableTextBox> EditableTextBox;
 	/** The web browser widget for displaying the rendered HTML preview. */
 	TSharedPtr<SWebBrowser> WebBrowserWidget;
+
+	/** Body HTML of the most recent preview refresh. */
+	FString LatestPreviewBody;
+	/** Theme of the styled document loaded (or loading) in the preview; unset until the first load. */
+	TOptional<EMarkdownPreviewTheme> PreviewDocumentTheme;
+	/** Whether the styled document has finished loading and can take body updates. */
+	bool bPreviewDocumentLoaded = false;
+	/** Whether LatestPreviewBody differs from the body the styled document was loaded with. */
+	bool bPreviewBodyNewerThanDocument = false;
+
+	/** Groups quick successive edits into one undo step. */
+	FMarkdownTypingUndoGroup TypingUndoGroup;
+	/** Set while SyncEditorFromAsset writes the asset's text into the editor, so that change is not recorded as an edit. */
+	bool bSyncingTextFromAsset = false;
 	/** The command list that maps UI commands to formatting actions. */
 	TSharedPtr<FUICommandList> ToolkitCommands;
 
